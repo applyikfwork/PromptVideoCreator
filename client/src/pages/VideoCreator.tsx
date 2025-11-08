@@ -1,38 +1,44 @@
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Moon, Sun, Film } from "lucide-react";
 import FileUploadZone from "@/components/FileUploadZone";
 import JsonEditor from "@/components/JsonEditor";
 import VideoCanvas from "@/components/VideoCanvas";
 import AssetList, { type UploadedAsset } from "@/components/AssetList";
+import AssetIdDisplay from "@/components/AssetIdDisplay";
 import ProgressIndicator from "@/components/ProgressIndicator";
 import ControlPanel from "@/components/ControlPanel";
+import { processUploadedFiles } from "@/lib/utils/fileHelpers";
+import { AssetMetadata, VideoProject, videoProjectSchema } from "@shared/schema";
+import { VideoRenderer } from "@/lib/videoRenderer";
+import { AssetLoader } from "@/lib/assetLoader";
+import { useToast } from "@/hooks/use-toast";
 
 const DEFAULT_JSON = `{
-  "title": "My Vacation",
+  "title": "My Video",
   "theme": "Cinematic",
   "fps": 30,
   "aspect_ratio": "16:9",
   "background_color": "#000000",
-  "music_volume": 0.8,
   "clips": [
     {
-      "asset": "photo1.jpg",
-      "duration": 4,
+      "asset_id": "REPLACE_WITH_ASSET_ID",
+      "duration": 3,
       "animation": "zoom-in",
-      "caption": "Day 1 – Arrival",
-      "transition_out": "fade"
+      "caption": "My Caption",
+      "transition_out": "fade",
+      "transition_duration": 0.5
     }
   ],
   "text_style": {
     "font": "Poppins",
     "color": "#ffffff",
+    "size": 32,
     "shadow": true,
     "position": "bottom-center"
   },
   "output": {
     "resolution": "1080p",
-    "format": "webm",
     "quality": "high"
   }
 }`;
@@ -41,46 +47,163 @@ export default function VideoCreator() {
   const [darkMode, setDarkMode] = useState(true);
   const [jsonValue, setJsonValue] = useState(DEFAULT_JSON);
   const [isJsonValid, setIsJsonValid] = useState(true);
-  const [assets, setAssets] = useState<UploadedAsset[]>([]);
+  const [assetMetadata, setAssetMetadata] = useState<Record<string, AssetMetadata>>({});
   const [isRendering, setIsRendering] = useState(false);
   const [renderProgress, setRenderProgress] = useState(0);
   const [previewUrl, setPreviewUrl] = useState<string>();
+  const [renderStatus, setRenderStatus] = useState("Initializing...");
+  
+  const renderCanvasRef = useRef<HTMLCanvasElement>(null);
+  const rendererRef = useRef<VideoRenderer | null>(null);
+  const { toast } = useToast();
 
-  const handleFilesAdded = (files: File[]) => {
-    const newAssets: UploadedAsset[] = files.map((file) => ({
-      id: Math.random().toString(36).substr(2, 9),
-      name: file.name,
-      type: file.type.startsWith('image/') ? 'image' : 
-            file.type.startsWith('video/') ? 'video' : 'audio',
-      url: URL.createObjectURL(file),
-      size: file.size
-    }));
-    setAssets([...assets, ...newAssets]);
+  const handleFilesAdded = async (files: File[]) => {
+    try {
+      const newAssets = await processUploadedFiles(files);
+      const assetsRecord = newAssets.reduce((acc, asset) => {
+        acc[asset.id] = asset;
+        return acc;
+      }, {} as Record<string, AssetMetadata>);
+      
+      setAssetMetadata({ ...assetMetadata, ...assetsRecord });
+      
+      toast({
+        title: "Assets uploaded",
+        description: `${newAssets.length} file(s) added successfully`,
+      });
+    } catch (error) {
+      toast({
+        title: "Upload failed",
+        description: error instanceof Error ? error.message : "Failed to upload files",
+        variant: "destructive",
+      });
+    }
   };
 
   const handleRemoveAsset = (id: string) => {
-    setAssets(assets.filter(asset => asset.id !== id));
+    const { [id]: removed, ...rest } = assetMetadata;
+    if (removed) {
+      URL.revokeObjectURL(removed.url);
+    }
+    setAssetMetadata(rest);
   };
 
-  const handleRender = () => {
+  const handleRender = async () => {
     if (!isJsonValid) {
-      alert('Please fix JSON errors before rendering');
+      toast({
+        title: "Invalid JSON",
+        description: "Please fix JSON errors before rendering",
+        variant: "destructive",
+      });
       return;
     }
-    
-    setIsRendering(true);
-    setRenderProgress(0);
-    
-    const interval = setInterval(() => {
-      setRenderProgress(prev => {
-        if (prev >= 100) {
-          clearInterval(interval);
-          setIsRendering(false);
-          return 100;
-        }
-        return prev + 10;
+
+    if (!renderCanvasRef.current) {
+      toast({
+        title: "Canvas error",
+        description: "Rendering canvas not available",
+        variant: "destructive",
       });
-    }, 500);
+      return;
+    }
+
+    try {
+      setRenderStatus("Parsing project...");
+      const project: VideoProject = videoProjectSchema.parse({
+        ...JSON.parse(jsonValue),
+        assets: assetMetadata,
+      });
+
+      if (project.clips.length === 0) {
+        toast({
+          title: "No clips",
+          description: "Please add at least one clip to your project",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      const missingAssets = project.clips.filter(clip => !assetMetadata[clip.asset_id]);
+      if (missingAssets.length > 0) {
+        toast({
+          title: "Missing assets",
+          description: `Some clips reference assets that haven't been uploaded. Please upload all required files.`,
+          variant: "destructive",
+        });
+        return;
+      }
+
+      setIsRendering(true);
+      setRenderProgress(0);
+      setRenderStatus("Loading assets...");
+
+      if (previewUrl) {
+        URL.revokeObjectURL(previewUrl);
+        setPreviewUrl(undefined);
+      }
+
+      const assetLoader = new AssetLoader();
+
+      setRenderStatus("Rendering video...");
+
+      rendererRef.current = new VideoRenderer({
+        canvas: renderCanvasRef.current,
+        project,
+        assetLoader,
+        onProgress: (progress) => {
+          setRenderProgress(Math.round(progress));
+          setRenderStatus(`Rendering frame ${Math.round(progress)}%...`);
+        },
+        onComplete: (blob) => {
+          const url = URL.createObjectURL(blob);
+          setPreviewUrl(url);
+          setIsRendering(false);
+          setRenderStatus("Complete!");
+          
+          toast({
+            title: "Rendering complete!",
+            description: "Your video is ready to download",
+          });
+        },
+        onError: (error) => {
+          console.error('Rendering error:', error);
+          setIsRendering(false);
+          setRenderStatus("Error");
+          
+          toast({
+            title: "Rendering failed",
+            description: error.message,
+            variant: "destructive",
+          });
+        },
+      });
+
+      await rendererRef.current.render();
+
+    } catch (error) {
+      console.error('Render setup error:', error);
+      setIsRendering(false);
+      setRenderStatus("Error");
+      
+      toast({
+        title: "Setup failed",
+        description: error instanceof Error ? error.message : "Failed to setup rendering",
+        variant: "destructive",
+      });
+    }
+  };
+
+  const handleStopRender = () => {
+    if (rendererRef.current) {
+      rendererRef.current.stop();
+      setIsRendering(false);
+      setRenderStatus("Cancelled");
+      
+      toast({
+        title: "Rendering cancelled",
+        description: "Video rendering has been stopped",
+      });
+    }
   };
 
   const toggleDarkMode = () => {
@@ -88,11 +211,18 @@ export default function VideoCreator() {
     document.documentElement.classList.toggle('dark');
   };
 
-  const canvasWidth = 640;
-  const canvasHeight = 360;
+  const uploadedAssets: UploadedAsset[] = Object.values(assetMetadata).map(meta => ({
+    id: meta.id,
+    name: meta.name,
+    type: meta.type,
+    url: meta.url,
+    size: meta.size,
+  }));
 
   return (
     <div className={`h-screen flex flex-col ${darkMode ? 'dark' : ''}`}>
+      <canvas ref={renderCanvasRef} className="hidden" data-testid="canvas-renderer" />
+      
       <header className="h-16 border-b border-border bg-background flex items-center justify-between px-6">
         <div className="flex items-center gap-3">
           <Film className="w-6 h-6 text-primary" />
@@ -118,11 +248,14 @@ export default function VideoCreator() {
               <FileUploadZone onFilesAdded={handleFilesAdded} />
             </div>
 
-            {assets.length > 0 && (
-              <div>
-                <h2 className="text-sm font-semibold mb-3">Uploaded Files</h2>
-                <AssetList assets={assets} onRemove={handleRemoveAsset} />
-              </div>
+            {uploadedAssets.length > 0 && (
+              <>
+                <div>
+                  <h2 className="text-sm font-semibold mb-3">Uploaded Files ({uploadedAssets.length})</h2>
+                  <AssetList assets={uploadedAssets} onRemove={handleRemoveAsset} />
+                </div>
+                <AssetIdDisplay assets={assetMetadata} />
+              </>
             )}
 
             <div>
@@ -139,19 +272,30 @@ export default function VideoCreator() {
               />
             </div>
 
-            <Button 
-              className="w-full"
-              onClick={handleRender}
-              disabled={!isJsonValid || isRendering}
-              data-testid="button-render"
-            >
-              {isRendering ? 'Rendering...' : 'Render Video'}
-            </Button>
+            {isRendering ? (
+              <Button 
+                className="w-full"
+                variant="destructive"
+                onClick={handleStopRender}
+                data-testid="button-stop"
+              >
+                Stop Rendering
+              </Button>
+            ) : (
+              <Button 
+                className="w-full"
+                onClick={handleRender}
+                disabled={!isJsonValid || uploadedAssets.length === 0}
+                data-testid="button-render"
+              >
+                Render Video
+              </Button>
+            )}
 
             {isRendering && (
               <ProgressIndicator
                 progress={renderProgress}
-                status="Rendering video..."
+                status={renderStatus}
                 isActive={isRendering}
               />
             )}
@@ -162,8 +306,8 @@ export default function VideoCreator() {
           <div className="max-w-4xl mx-auto">
             <h2 className="text-lg font-semibold mb-4">Preview</h2>
             <VideoCanvas
-              width={canvasWidth}
-              height={canvasHeight}
+              width={640}
+              height={360}
               isRendering={isRendering}
               onRender={handleRender}
               previewUrl={previewUrl}
