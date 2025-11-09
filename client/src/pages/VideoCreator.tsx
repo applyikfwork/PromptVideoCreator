@@ -1,6 +1,6 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import { Button } from "@/components/ui/button";
-import { Moon, Sun, Film } from "lucide-react";
+import { Moon, Sun, Film, RotateCcw } from "lucide-react";
 import FileUploadZone from "@/components/FileUploadZone";
 import JsonEditor from "@/components/JsonEditor";
 import VideoCanvas from "@/components/VideoCanvas";
@@ -13,6 +13,9 @@ import { AssetMetadata, VideoProject, videoProjectSchema } from "@shared/schema"
 import { VideoRenderer } from "@/lib/videoRenderer";
 import { AssetLoader } from "@/lib/assetLoader";
 import { useToast } from "@/hooks/use-toast";
+import { ZodError } from "zod";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AlertCircle } from "lucide-react";
 
 const DEFAULT_JSON = `{
   "title": "My Video",
@@ -52,10 +55,60 @@ export default function VideoCreator() {
   const [renderProgress, setRenderProgress] = useState(0);
   const [previewUrl, setPreviewUrl] = useState<string>();
   const [renderStatus, setRenderStatus] = useState("Initializing...");
+  const [schemaErrors, setSchemaErrors] = useState<string[]>([]);
+  const [isSchemaValid, setIsSchemaValid] = useState(true);
   
   const renderCanvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<VideoRenderer | null>(null);
+  const validationTimerRef = useRef<ReturnType<typeof setTimeout>>();
   const { toast } = useToast();
+
+  const validateSchema = useCallback(() => {
+    if (!isJsonValid) {
+      setSchemaErrors([]);
+      setIsSchemaValid(false);
+      return;
+    }
+
+    try {
+      const parsedJson = JSON.parse(jsonValue);
+      const result = videoProjectSchema.safeParse({
+        ...parsedJson,
+        assets: assetMetadata,
+      });
+
+      if (!result.success) {
+        const errorMessages = result.error.errors.map(err => {
+          const path = err.path.join('.');
+          return `${path || 'root'}: ${err.message}`;
+        });
+        setSchemaErrors(errorMessages);
+        setIsSchemaValid(false);
+      } else {
+        setSchemaErrors([]);
+        setIsSchemaValid(true);
+      }
+    } catch (error) {
+      setSchemaErrors([]);
+      setIsSchemaValid(false);
+    }
+  }, [jsonValue, assetMetadata, isJsonValid]);
+
+  useEffect(() => {
+    if (validationTimerRef.current) {
+      clearTimeout(validationTimerRef.current);
+    }
+
+    validationTimerRef.current = setTimeout(() => {
+      validateSchema();
+    }, 500);
+
+    return () => {
+      if (validationTimerRef.current) {
+        clearTimeout(validationTimerRef.current);
+      }
+    };
+  }, [validateSchema]);
 
   const handleFilesAdded = async (files: File[]) => {
     try {
@@ -88,11 +141,28 @@ export default function VideoCreator() {
     setAssetMetadata(rest);
   };
 
+  const handleRestoreDefault = () => {
+    setJsonValue(DEFAULT_JSON);
+    toast({
+      title: "Template restored",
+      description: "Default JSON template has been restored",
+    });
+  };
+
   const handleRender = async () => {
     if (!isJsonValid) {
       toast({
         title: "Invalid JSON",
-        description: "Please fix JSON errors before rendering",
+        description: "Please fix JSON syntax errors before rendering",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    if (!isSchemaValid) {
+      toast({
+        title: "Invalid Configuration",
+        description: "Please fix the validation errors shown below before rendering",
         variant: "destructive",
       });
       return;
@@ -185,9 +255,21 @@ export default function VideoCreator() {
       setIsRendering(false);
       setRenderStatus("Error");
       
+      let errorDescription = "Failed to setup rendering";
+      
+      if (error instanceof ZodError) {
+        const fieldErrors = error.errors.map(err => {
+          const field = err.path.join('.') || 'root';
+          return `• ${field}: ${err.message}`;
+        }).join('\n');
+        errorDescription = `Configuration errors:\n${fieldErrors}`;
+      } else if (error instanceof Error) {
+        errorDescription = error.message;
+      }
+      
       toast({
         title: "Setup failed",
-        description: error instanceof Error ? error.message : "Failed to setup rendering",
+        description: errorDescription,
         variant: "destructive",
       });
     }
@@ -264,13 +346,40 @@ export default function VideoCreator() {
             </div>
 
             <div>
-              <h2 className="text-sm font-semibold mb-3">JSON Prompt</h2>
+              <div className="flex items-center justify-between mb-3">
+                <h2 className="text-sm font-semibold">JSON Prompt</h2>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleRestoreDefault}
+                  data-testid="button-restore-default"
+                >
+                  <RotateCcw className="w-3 h-3 mr-1" />
+                  Restore Default
+                </Button>
+              </div>
               <JsonEditor 
                 value={jsonValue}
                 onChange={setJsonValue}
                 onValidationChange={setIsJsonValid}
               />
             </div>
+
+            {schemaErrors.length > 0 && (
+              <Alert variant="destructive" data-testid="alert-validation-errors">
+                <AlertCircle className="h-4 w-4" />
+                <AlertTitle>Configuration Errors</AlertTitle>
+                <AlertDescription>
+                  <ul className="list-disc list-inside space-y-1 mt-2">
+                    {schemaErrors.map((error, index) => (
+                      <li key={index} className="text-sm" data-testid={`error-${index}`}>
+                        {error}
+                      </li>
+                    ))}
+                  </ul>
+                </AlertDescription>
+              </Alert>
+            )}
 
             {isRendering ? (
               <Button 
@@ -285,7 +394,7 @@ export default function VideoCreator() {
               <Button 
                 className="w-full"
                 onClick={handleRender}
-                disabled={!isJsonValid || uploadedAssets.length === 0}
+                disabled={!isJsonValid || !isSchemaValid || uploadedAssets.length === 0}
                 data-testid="button-render"
               >
                 Render Video
