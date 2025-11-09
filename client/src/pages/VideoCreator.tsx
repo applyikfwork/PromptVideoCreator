@@ -1,8 +1,9 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { Button } from "@/components/ui/button";
-import { Moon, Sun, Film, RotateCcw } from "lucide-react";
+import { Moon, Sun, Film, RotateCcw, Sparkles, Code } from "lucide-react";
 import FileUploadZone from "@/components/FileUploadZone";
-import JsonEditor from "@/components/JsonEditor";
+import EnhancedJsonEditor from "@/components/EnhancedJsonEditor";
+import PresetSelector from "@/components/PresetSelector";
 import VideoCanvas from "@/components/VideoCanvas";
 import AssetList, { type UploadedAsset } from "@/components/AssetList";
 import AssetIdDisplay from "@/components/AssetIdDisplay";
@@ -16,6 +17,7 @@ import { useToast } from "@/hooks/use-toast";
 import { ZodError } from "zod";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AlertCircle } from "lucide-react";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 const DEFAULT_JSON = `{
   "title": "My Video",
@@ -47,7 +49,7 @@ const DEFAULT_JSON = `{
 }`;
 
 export default function VideoCreator() {
-  const [darkMode, setDarkMode] = useState(true);
+  const [darkMode, setDarkMode] = useState(false);
   const [jsonValue, setJsonValue] = useState(DEFAULT_JSON);
   const [isJsonValid, setIsJsonValid] = useState(true);
   const [assetMetadata, setAssetMetadata] = useState<Record<string, AssetMetadata>>({});
@@ -146,6 +148,14 @@ export default function VideoCreator() {
     toast({
       title: "Template restored",
       description: "Default JSON template has been restored",
+    });
+  };
+
+  const handleSelectPreset = (template: string) => {
+    setJsonValue(template);
+    toast({
+      title: "Preset loaded",
+      description: "Template has been applied. Replace ASSET_ID placeholders with your uploaded asset IDs.",
     });
   };
 
@@ -305,10 +315,15 @@ export default function VideoCreator() {
     <div className={`h-screen flex flex-col ${darkMode ? 'dark' : ''}`}>
       <canvas ref={renderCanvasRef} className="hidden" data-testid="canvas-renderer" />
       
-      <header className="h-16 border-b border-border bg-background flex items-center justify-between px-6">
+      <header className="h-16 border-b border-border bg-card/50 backdrop-blur-sm flex items-center justify-between px-6 shadow-sm">
         <div className="flex items-center gap-3">
-          <Film className="w-6 h-6 text-primary" />
-          <h1 className="text-xl font-semibold">Prompt-to-Video Creator</h1>
+          <div className="p-2 rounded-lg bg-primary/10 text-primary">
+            <Film className="w-5 h-5" />
+          </div>
+          <div>
+            <h1 className="text-lg font-bold tracking-tight">Video Creator Studio</h1>
+            <p className="text-xs text-muted-foreground">Professional JSON-powered video editing</p>
+          </div>
         </div>
         <div className="flex items-center gap-2">
           <Button
@@ -317,16 +332,19 @@ export default function VideoCreator() {
             onClick={toggleDarkMode}
             data-testid="button-theme-toggle"
           >
-            {darkMode ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+            {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </Button>
         </div>
       </header>
 
       <div className="flex-1 flex overflow-hidden">
-        <aside className="w-80 border-r border-border bg-background overflow-y-auto">
-          <div className="p-4 space-y-4">
+        <aside className="w-96 border-r border-border bg-sidebar overflow-y-auto">
+          <div className="p-5 space-y-5">
             <div>
-              <h2 className="text-sm font-semibold mb-3">Upload Assets</h2>
+              <div className="flex items-center gap-2 mb-3">
+                <h2 className="text-sm font-semibold">Upload Assets</h2>
+                <span className="text-xs text-muted-foreground">Step 1</span>
+              </div>
               <FileUploadZone onFilesAdded={handleFilesAdded} />
             </div>
 
@@ -346,23 +364,43 @@ export default function VideoCreator() {
             </div>
 
             <div>
-              <div className="flex items-center justify-between mb-3">
-                <h2 className="text-sm font-semibold">JSON Prompt</h2>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={handleRestoreDefault}
-                  data-testid="button-restore-default"
-                >
-                  <RotateCcw className="w-3 h-3 mr-1" />
-                  Restore Default
-                </Button>
+              <div className="flex items-center gap-2 mb-3">
+                <h2 className="text-sm font-semibold">Configuration</h2>
+                <span className="text-xs text-muted-foreground">Step 2</span>
               </div>
-              <JsonEditor 
-                value={jsonValue}
-                onChange={setJsonValue}
-                onValidationChange={setIsJsonValid}
-              />
+              <Tabs defaultValue="presets" className="w-full">
+                <TabsList className="grid w-full grid-cols-2">
+                  <TabsTrigger value="presets" data-testid="tab-presets">
+                    <Sparkles className="w-4 h-4 mr-2" />
+                    Presets
+                  </TabsTrigger>
+                  <TabsTrigger value="editor" data-testid="tab-editor">
+                    <Code className="w-4 h-4 mr-2" />
+                    JSON Editor
+                  </TabsTrigger>
+                </TabsList>
+                <TabsContent value="presets" className="mt-3">
+                  <PresetSelector onSelectPreset={handleSelectPreset} />
+                </TabsContent>
+                <TabsContent value="editor" className="mt-3 space-y-3">
+                  <div className="flex items-center justify-end">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={handleRestoreDefault}
+                      data-testid="button-restore-default"
+                    >
+                      <RotateCcw className="w-3 h-3 mr-1" />
+                      Restore Default
+                    </Button>
+                  </div>
+                  <EnhancedJsonEditor 
+                    value={jsonValue}
+                    onChange={setJsonValue}
+                    onValidationChange={setIsJsonValid}
+                  />
+                </TabsContent>
+              </Tabs>
             </div>
 
             {schemaErrors.length > 0 && (
@@ -381,25 +419,33 @@ export default function VideoCreator() {
               </Alert>
             )}
 
-            {isRendering ? (
-              <Button 
-                className="w-full"
-                variant="destructive"
-                onClick={handleStopRender}
-                data-testid="button-stop"
-              >
-                Stop Rendering
-              </Button>
-            ) : (
-              <Button 
-                className="w-full"
-                onClick={handleRender}
-                disabled={!isJsonValid || !isSchemaValid || uploadedAssets.length === 0}
-                data-testid="button-render"
-              >
-                Render Video
-              </Button>
-            )}
+            <div className="pt-2 border-t border-border">
+              <div className="flex items-center gap-2 mb-3">
+                <h2 className="text-sm font-semibold">Render</h2>
+                <span className="text-xs text-muted-foreground">Step 3</span>
+              </div>
+              {isRendering ? (
+                <Button 
+                  className="w-full"
+                  variant="destructive"
+                  onClick={handleStopRender}
+                  data-testid="button-stop"
+                >
+                  Stop Rendering
+                </Button>
+              ) : (
+                <Button 
+                  className="w-full"
+                  size="lg"
+                  onClick={handleRender}
+                  disabled={!isJsonValid || !isSchemaValid || uploadedAssets.length === 0}
+                  data-testid="button-render"
+                >
+                  <Film className="w-4 h-4 mr-2" />
+                  Generate Video
+                </Button>
+              )}
+            </div>
 
             {isRendering && (
               <ProgressIndicator
@@ -411,9 +457,14 @@ export default function VideoCreator() {
           </div>
         </aside>
 
-        <main className="flex-1 bg-background p-6 overflow-auto">
-          <div className="max-w-4xl mx-auto">
-            <h2 className="text-lg font-semibold mb-4">Preview</h2>
+        <main className="flex-1 bg-muted/30 p-8 overflow-auto">
+          <div className="max-w-5xl mx-auto">
+            <div className="mb-6">
+              <h2 className="text-2xl font-bold mb-2">Video Preview</h2>
+              <p className="text-sm text-muted-foreground">
+                Your rendered video will appear here. Upload assets and configure your project to get started.
+              </p>
+            </div>
             <VideoCanvas
               width={640}
               height={360}
